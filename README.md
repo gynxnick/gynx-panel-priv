@@ -1,6 +1,6 @@
 # gynx-panel
 
-A private fork of [Pterodactyl Panel][upstream] with the client-facing React SPA rewritten in the gynx.gg identity. The backend PHP, admin panel, and auth Blade templates are intentionally left untouched — this fork only reworks what customers see.
+A private fork of [Pterodactyl Panel][upstream] with the client-facing React SPA rewritten in the gynx.gg identity. It also adds backend features the new UI depends on (addon installer, egg switcher, snippets, alerts, gynx.ai and admin tools), with their own API routes and migrations, so the theme needs this fork's backend and won't fully work on a stock panel.
 
 Upstream's original README is preserved at [README.pterodactyl.md](README.pterodactyl.md). Full attribution is maintained under Pterodactyl's MIT license ([LICENSE.md](LICENSE.md)).
 
@@ -79,9 +79,9 @@ Installs to `/opt/gynx-panel` (override with `--target-dir`). If there's no `.en
 
 If a `.env` exists it rebuilds in place instead: backs up the `.env` and database, re-clones, rebuilds and migrates, keeping all data.
 
-### one-shot, all files: install-bundle.sh
+### theme-only redeploy: install-bundle.sh
 
-The build host (the one that ran `yarn build:production`) should have this repo checked out with its `public/assets/` freshly populated. From there:
+Use this to push a new frontend build to a panel that's already running the gynx-panel backend. It refuses a stock Pterodactyl panel, because the theme's custom pages call API routes that only exist in this fork (`--force` overrides). The build host (the one that ran `yarn build:production`) should have this repo checked out with its `public/assets/` freshly populated. From there:
 
 ```bash
 # on the panel host — copy or clone the built repo to /opt/gynx-panel, then:
@@ -93,17 +93,21 @@ sudo /opt/gynx-panel/install-bundle.sh -p /srv/pterodactyl
 What it does, in order:
 
 1. Verifies `public/assets/manifest.json` and at least one `bundle.*.js` exist (catches stale / empty builds).
-2. Backs up the live panel's entire `public/assets/` to `backups/<utc-timestamp>/assets/` (and updates the `backups/latest` symlink).
-3. Replaces the panel's `public/assets/` with the built one. The stale directory is removed first so leftover chunk files from the old build don't linger.
-4. Chowns to match the panel directory's owner (usually `www-data`).
-5. Runs `php artisan view:clear` and `php artisan cache:clear`.
+2. Checks the panel is running the gynx-panel backend.
+3. Backs up the live panel's entire `public/assets/` to `/var/backups/gynx-panel/bundle/<utc-timestamp>/assets/` and updates the `latest` symlink. Backups live outside the repo so re-cloning or rebuilding doesn't lose them (override with `GYNX_BUNDLE_BACKUPS`). The first stock-assets backup is also kept as `original` and never replaced; backups from older versions in the repo's `backups/` are moved over automatically.
+4. Replaces the panel's `public/assets/` with the built one. The stale directory is removed first so leftover chunk files from the old build don't linger.
+5. Chowns to match the panel directory's owner (usually `www-data`).
+6. Runs `php artisan view:clear` and `php artisan cache:clear`.
 
 Hard-refresh the browser (`Ctrl+Shift+R`) to pick up the new bundle.
 
 ### rollback
 
 ```bash
-# from the most recent install:
+# back to stock Pterodactyl assets:
+sudo /opt/gynx-panel/uninstall-bundle.sh --from-backup original
+
+# undo the most recent install (may be an older gynx build, not stock):
 sudo /opt/gynx-panel/uninstall-bundle.sh --from-backup latest
 
 # from a specific install:
@@ -113,7 +117,7 @@ sudo /opt/gynx-panel/uninstall-bundle.sh --from-backup 20260424T010203Z
 sudo /opt/gynx-panel/uninstall-bundle.sh -l
 ```
 
-Before restoring, the uninstaller snapshots the **current** (gynx) assets to `backups/<ts>.pre-rollback/` — so if you roll back and then want to re-deploy the same gynx build, you can restore that snapshot without rebuilding.
+Before restoring, the uninstaller snapshots the **current** (gynx) assets to `/var/backups/gynx-panel/bundle/<ts>.pre-rollback/` — so if you roll back and then want to re-deploy the same gynx build, you can restore that snapshot without rebuilding.
 
 ---
 
