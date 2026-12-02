@@ -2,11 +2,13 @@
 # gynx-panel — bundle uninstaller / rollback
 #
 # Restores the Pterodactyl panel's public/assets/ from a backup taken by
-# install-bundle.sh. This reverts the client SPA to whatever was live before
-# the most recent gynx-panel deploy.
+# install-bundle.sh. 'original' is the stock Pterodactyl assets; 'latest' is
+# whatever was live before the most recent deploy (which may be an older gynx
+# build).
 #
 # Usage:
-#   sudo ./uninstall-bundle.sh --from-backup latest
+#   sudo ./uninstall-bundle.sh --from-backup original    # back to stock
+#   sudo ./uninstall-bundle.sh --from-backup latest      # undo last install
 #   sudo ./uninstall-bundle.sh --from-backup 20260424T010203Z
 #   sudo ./uninstall-bundle.sh -l                        # list backups
 #   sudo ./uninstall-bundle.sh -p /srv/pterodactyl --from-backup latest
@@ -15,7 +17,7 @@ set -euo pipefail
 
 PANEL="/var/www/pterodactyl"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || pwd)"
-BACKUP_ROOT="$SCRIPT_DIR/backups"
+BACKUP_ROOT="${GYNX_BUNDLE_BACKUPS:-/var/backups/gynx-panel/bundle}"
 FROM_BACKUP=""
 
 usage() {
@@ -26,7 +28,7 @@ Usage: sudo $0 [options]
 
 Options:
   -p, --panel <path>       Pterodactyl install root (default: /var/www/pterodactyl)
-  -b, --from-backup <id>   Restore from backups/<id> ('latest' allowed)
+  -b, --from-backup <id>   Restore a backup: 'original' (stock), 'latest', or a timestamp
   -l, --list-backups       List available backups and exit
   -h, --help               Show this help
 EOF
@@ -41,9 +43,12 @@ list_backups() {
   for d in "$BACKUP_ROOT"/*/; do
     [[ -d "$d" ]] || continue
     name="$(basename "$d")"
-    [[ "$name" == "latest" ]] && continue
+    [[ "$name" == "latest" || "$name" == "original" ]] && continue
     printf "  %s\n" "$name"
   done
+  if [[ -d "$BACKUP_ROOT/original" ]]; then
+    printf "  original  (stock Pterodactyl assets)\n"
+  fi
   if [[ -L "$BACKUP_ROOT/latest" ]]; then
     printf "  latest -> %s\n" "$(readlink "$BACKUP_ROOT/latest")"
   fi
@@ -119,5 +124,9 @@ else
   warn "php not found — run 'php artisan view:clear && php artisan cache:clear' manually"
 fi
 
-printf "\n%s[gynx-panel]%s rollback complete. Hard-refresh the browser to see stock assets.\n" "$C_PURPLE" "$C_RESET"
+if [[ "$FROM_BACKUP" == "original" ]]; then
+  printf "\n%s[gynx-panel]%s rollback complete. Hard-refresh the browser to see the stock panel.\n" "$C_PURPLE" "$C_RESET"
+else
+  printf "\n%s[gynx-panel]%s rollback complete (restored %s). Hard-refresh the browser.\n" "$C_PURPLE" "$C_RESET" "$FROM_BACKUP"
+fi
 printf "  pre-rollback snapshot saved at: %s\n\n" "$PRE_DIR"
