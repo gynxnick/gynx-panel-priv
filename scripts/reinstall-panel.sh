@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# gynx-panel — safe rebuild
+# gynx-panel — install / safe rebuild
 #
 # Re-clones the panel source from GitHub, reinstalls Composer + Yarn deps,
 # rebuilds the React bundle, and re-runs migrations against the existing
@@ -10,8 +10,15 @@
 #   - Wings + server volumes (/var/lib/pterodactyl/volumes/)
 #   - Existing nginx site config
 #
+# On a fresh server (no .env in the target dir) it does a first install
+# instead: generates APP_KEY, prompts for the environment + database
+# settings, migrates and seeds, creates the first admin user, and sets up
+# the pteroq queue worker and the scheduler cron. PHP, Composer, Node 22 +
+# Yarn, MySQL/MariaDB, Redis and nginx must already be installed, and the
+# panel database + user must already exist.
+#
 # Run as root on the panel VPS:
-#   curl -fsSL https://raw.githubusercontent.com/gynxnick/gynx-panel/main/scripts/reinstall-panel.sh | sudo bash
+#   curl -fsSL https://raw.githubusercontent.com/gynxnick/gynx-panel-priv/main/scripts/reinstall-panel.sh | sudo bash
 #
 # Or, with the repo already on disk:
 #   sudo bash /opt/gynx-panel/scripts/reinstall-panel.sh
@@ -19,7 +26,7 @@
 # Flags:
 #   --target-dir <path>   Panel source dir (default: /opt/gynx-panel)
 #   --branch <name>       Git branch to deploy (default: main)
-#   --remote <url>        Git remote (default: https://github.com/gynxnick/gynx-panel.git)
+#   --remote <url>        Git remote (default: https://github.com/gynxnick/gynx-panel-priv.git)
 #   --fresh-db            Drop + recreate the DB before migrating. DESTROYS
 #                         every server, user, and setting. Don't use unless
 #                         you actually want that.
@@ -33,8 +40,9 @@ set -euo pipefail
 
 TARGET_DIR="/opt/gynx-panel"
 BRANCH="main"
-REMOTE="https://github.com/gynxnick/gynx-panel.git"
+REMOTE="https://github.com/gynxnick/gynx-panel-priv.git"
 FRESH_DB=0
+FRESH_INSTALL=0
 SKIP_SERVICES=0
 ASSUME_YES=0
 
@@ -74,10 +82,17 @@ require_cmd() {
     command -v "$1" >/dev/null 2>&1 || die "Missing command: $1. Install it first."
 }
 
+# When piped through `curl | sudo bash`, stdin is the script itself, so
+# prompts have to read from the terminal instead.
 confirm() {
     [[ $ASSUME_YES -eq 1 ]] && return 0
-    read -r -p "$1 [y/N] " ans
+    read -r -p "$1 [y/N] " ans </dev/tty
     [[ "$ans" =~ ^[Yy] ]]
+}
+
+# Run an interactive artisan command against the terminal.
+artisan_tty() {
+    php artisan "$@" </dev/tty
 }
 
 # Read a key from a .env-style file the way Laravel does:
@@ -174,10 +189,28 @@ if [[ -f "$TARGET_DIR/.env" ]]; then
     fi
 else
     warn "no existing .env at $TARGET_DIR/.env — treating as fresh install"
+    FRESH_INSTALL=1
+    [[ $FRESH_DB -eq 0 ]] || die "--fresh-db needs an existing .env; leave it off for a first install"
+    { : </dev/tty; } 2>/dev/null || die "a first install asks for settings; run it from an interactive terminal"
 fi
 
 # ---- confirmation -----------------------------------------------------------
 
+if [[ $FRESH_INSTALL -eq 1 ]]; then
+cat <<EOF
+
+About to do a FIRST INSTALL:
+  1. git clone $REMOTE ($BRANCH) into $TARGET_DIR
+  2. create .env from .env.example + generate APP_KEY
+  3. composer install --no-dev && yarn install && yarn build:production
+  4. prompt for environment + database settings (p:environment:setup / :database)
+  5. php artisan migrate --seed --force
+  6. prompt for the first admin user (p:user:make)
+  7. fix permissions (www-data:www-data)
+  8. install pteroq.service + scheduler cron, restart php-fpm + nginx + pteroq
+
+EOF
+else
 cat <<EOF
 
 About to:
@@ -191,6 +224,7 @@ About to:
 
 Backups in: $BACKUP_DIR
 EOF
+fi
 
 if ! confirm "Proceed?"; then
     c_yellow "aborted."
@@ -229,8 +263,7 @@ if [[ -f "$BACKUP_DIR/.env" ]]; then
     step "restoring .env"
     cp "$BACKUP_DIR/.env" "$TARGET_DIR/.env"
 else
-    warn "no .env backup — generating from .env.example. You'll need to run"
-    warn "  php artisan p:environment:setup  +  p:environment:database  manually."
+    step "creating .env from .env.example"
     cp "$TARGET_DIR/.env.example" "$TARGET_DIR/.env"
 fi
 
@@ -247,10 +280,31 @@ yarn install --frozen-lockfile
 step "yarn build:production"
 yarn build:production
 
+# ---- first install: environment ---------------------------------------------
+
+if [[ $FRESH_INSTALL -eq 1 ]]; then
+    step "php artisan key:generate"
+    php artisan key:generate --force
+
+    step "environment settings (p:environment:setup)"
+    artisan_tty p:environment:setup
+
+    step "database settings (p:environment:database)"
+    artisan_tty p:environment:database
+fi
+
 # ---- artisan: migrate + clear caches ---------------------------------------
 
-step "php artisan migrate --force"
-php artisan migrate --force
+if [[ $FRESH_INSTALL -eq 1 ]]; then
+    step "php artisan migrate --seed --force"
+    php artisan migrate --seed --force
+
+    step "first admin user (p:user:make)"
+    artisan_tty p:user:make
+else
+    step "php artisan migrate --force"
+    php artisan migrate --force
+fi
 
 step "clearing config / view / route caches"
 php artisan config:clear
@@ -262,6 +316,39 @@ php artisan route:clear
 step "fixing permissions (www-data:www-data)"
 chown -R www-data:www-data "$TARGET_DIR"
 chmod -R 755 "$TARGET_DIR/storage" "$TARGET_DIR/bootstrap/cache" || true
+
+# ---- first install: queue worker + scheduler ---------------------------------
+
+if [[ $FRESH_INSTALL -eq 1 ]]; then
+    if [[ ! -f /etc/systemd/system/pteroq.service ]]; then
+        step "installing pteroq.service"
+        cat > /etc/systemd/system/pteroq.service <<EOF
+[Unit]
+Description=Pterodactyl Queue Worker
+After=redis-server.service
+
+[Service]
+User=www-data
+Group=www-data
+Restart=always
+ExecStart=/usr/bin/php $TARGET_DIR/artisan queue:work --queue=high,standard,low --sleep=3 --tries=3
+StartLimitInterval=180
+StartLimitBurst=30
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
+EOF
+        systemctl daemon-reload
+        systemctl enable --now pteroq.service
+    fi
+
+    CRON_LINE="* * * * * php $TARGET_DIR/artisan schedule:run >> /dev/null 2>&1"
+    if ! crontab -l 2>/dev/null | grep -qF "$TARGET_DIR/artisan schedule:run"; then
+        step "adding scheduler cron"
+        { crontab -l 2>/dev/null || true; echo "$CRON_LINE"; } | crontab -
+    fi
+fi
 
 # ---- restart services -------------------------------------------------------
 
@@ -287,3 +374,8 @@ echo "  Branch:   $BRANCH @ $(cd "$TARGET_DIR" && git rev-parse --short HEAD)"
 echo ""
 echo "  Hard-refresh the panel in your browser to load the new bundle."
 echo ""
+if [[ $FRESH_INSTALL -eq 1 ]]; then
+    warn "nginx isn't configured by this script. Point your site's root at"
+    warn "  $TARGET_DIR/public  (see pterodactyl.io/panel/1.0/webserver_configuration.html)"
+    echo ""
+fi

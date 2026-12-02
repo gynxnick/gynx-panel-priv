@@ -36,8 +36,8 @@ Everything not listed above is still stock Pterodactyl behavior, just riding on 
 ### first-time setup (on a build host with Node + yarn)
 
 ```bash
-git clone git@github.com:gynxnick/gynx-panel.git
-cd gynx-panel
+git clone git@github.com:gynxnick/gynx-panel-priv.git
+cd gynx-panel-priv
 yarn install
 ```
 
@@ -68,6 +68,16 @@ Output lands in `public/assets/` (the webpack manifest plus hashed bundle files)
 ---
 
 ## deploying to a live panel
+
+### fresh server, or full rebuild: reinstall-panel.sh
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/gynxnick/gynx-panel-priv/main/scripts/reinstall-panel.sh | sudo bash
+```
+
+Installs to `/opt/gynx-panel` (override with `--target-dir`). If there's no `.env` there yet it does a first install: generates `APP_KEY`, prompts for the environment + database settings, runs `migrate --seed`, creates the first admin user, and sets up `pteroq.service` and the scheduler cron. PHP, Composer, Node 22 + Yarn, MySQL/MariaDB, Redis and nginx must already be installed, the panel database + user must already exist, and nginx still needs a site pointed at `/opt/gynx-panel/public`.
+
+If a `.env` exists it rebuilds in place instead: backs up the `.env` and database, re-clones, rebuilds and migrates, keeping all data.
 
 ### one-shot, all files: install-bundle.sh
 
@@ -118,7 +128,7 @@ git fetch upstream
 git merge <tag>                  # e.g. v1.15.1 — merge a stable release tag, not a develop branch
 ```
 
-Currently synced with **Pterodactyl Panel v1.15.1** (stable). Upstream's `2.0-develop` branch is
+Currently synced with **Pterodactyl Panel v1.15.3** (stable). Upstream's `2.0-develop` branch is
 unreleased and is not a supported target. Note upstream's 1.x release history is cherry-picked,
 so `git merge <tag>` uses an old merge-base; review the result carefully, and deploy with
 `php artisan migrate --force`.
